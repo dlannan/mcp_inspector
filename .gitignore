@@ -107,3 +107,5 @@ poetry.toml
 
 !bin/mcp_inspector.exe 
 !build.bat
+
+!external/cpp-mcp/lib/mcp_library.dll
