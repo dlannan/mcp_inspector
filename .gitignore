@@ -106,3 +106,4 @@ poetry.toml
 # Local scripts
 
 !bin/mcp_inspector.exe 
+!build.bat
