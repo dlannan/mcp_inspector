@@ -2,6 +2,7 @@
 
 #include "sokol_app.h"
 #include "sokol_gfx.h"
+#include "sokol_time.h"
 
 #define NK_INCLUDE_FIXED_TYPES
 #define NK_INCLUDE_STANDARD_IO
@@ -68,6 +69,7 @@ void app_cleanup(void)
 void app_event(const sapp_event* event)
 {
     if (event) {
+        ui_event(event);
         snk_handle_event(event);
     }
 }

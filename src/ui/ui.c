@@ -1,5 +1,6 @@
 #include "sokol_gfx.h"
 #include "sokol_app.h"
+#include "sokol_time.h"
 
 #define NK_INCLUDE_FIXED_TYPES
 #define NK_INCLUDE_STANDARD_IO
@@ -35,13 +36,16 @@ const char* panel_names[PANEL_COUNT] = {
     "Resources", "Prompts", "Tools", "Ping", "Sampling", "Roots"
 };
 
-int active_panel = PANEL_TOOLS;
-bool connected = false;
-int transport = 0;
-char endpoint[256] = "http://localhost:3001/sse";
-char command[256] = "";
-char arguments[512] = "[]";
-int theme = 0;
+int active_panel                    = PANEL_TOOLS;
+bool connected                      = false;
+int transport                       = 0;
+char endpoint[256]                  = "http://localhost:3001/sse";
+char command[256]                   = "";
+
+// 10 buffers of 512 byte for maximum 10 properties per tool (may change).
+char arguments[10][512];
+
+int theme                           = 0;
 
 mcp_client* mcp                     = NULL;
 
@@ -59,6 +63,12 @@ struct json_value *error_history    = NULL;
 
 uint64_t tools_request_id           = 0;
 
+double TOOLTIP_TIME                 = 0.5;
+int mousex  = 0;
+int mousey  = 0;
+int last_mousex  = 0;
+int last_mousey  = 0;
+
 void request_tools(void)
 {
     if (!mcp || !connected)
@@ -69,6 +79,35 @@ void request_tools(void)
     if (mcp_lib_request(mcp, "tools/list", "{}",  &tools_request_id) != 0)
     {
         snprintf(connection_error, sizeof(connection_error), "Unable to request tools");
+    }
+}
+
+void ui_event(const struct sapp_event *event)
+{
+    switch (event->type) {
+        case SAPP_EVENTTYPE_MOUSE_MOVE:
+            last_mousex = mousex;
+            last_mousey = mousey;
+            mousex = event->mouse_dx;
+            mousey = event->mouse_dy;
+            break;
+        default:
+            break;
+    }    
+}
+
+static uint64_t last_time = 0;
+
+void add_tooltip( struct nk_context* ctx, const char *tip)
+{
+    uint64_t tm = stm_now();
+    if(mousex != last_mousex || mousey != last_mousey) {
+        last_time = tm;
+        return;
+    }
+    double secs = stm_sec(tm - last_time);
+    if(secs > TOOLTIP_TIME) {
+        nk_tooltip(ctx, tip);
     }
 }
 
@@ -102,10 +141,17 @@ void process_mcp_events(void)
                     json_array_push(event_history, event_json);
                 }
 
-                if (event.method && strcmp(event.method, "tools/list") == 0 && event.data)
+                if(event.method && event.data) 
                 {
-                    snprintf(tools_json, sizeof(tools_json), "%s", event.data);
-                    tools_obj = json_decode(tools_json);
+                    if (strcmp(event.method, "tools/list") == 0)
+                    {
+                        snprintf(tools_json, sizeof(tools_json), "%s", event.data);
+                        tools_obj = json_decode(tools_json);
+                    }
+                    else if (strcmp(event.method, "tools/call") == 0)
+                    {
+                        snprintf(tools_json, sizeof(tools_json), "%s", event.data);
+                    }
                 }
                 break;
 
@@ -200,8 +246,7 @@ void draw_sidebar(struct nk_context* ctx, float height)
             nk_layout_row_dynamic(ctx, 18, 1);
             nk_label(ctx, "Arguments", NK_TEXT_LEFT);
             nk_layout_row_dynamic(ctx, 28, 1);
-            nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD, arguments,
-                sizeof(arguments), nk_filter_default);
+            nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD, arguments[0], sizeof(arguments[0]), nk_filter_default);
         }
 
         // nk_layout_row_dynamic(ctx, 30, 1);
@@ -239,7 +284,7 @@ void draw_sidebar(struct nk_context* ctx, float height)
                 }
                 else
                 {
-                    mcp_lib_connect_stdio(mcp, command, arguments);
+                    mcp_lib_connect_stdio(mcp, command, arguments[0]);
                 }
             }
         }        
@@ -308,9 +353,9 @@ void draw_tools(struct nk_context* ctx, float x, float y, float w, float h)
         {
             nk_layout_row_dynamic(ctx, 30, 1);
             nk_label(ctx, "Tools response:", NK_TEXT_LEFT);
-            nk_layout_row_dynamic(ctx, h - 125.0f, 1);
-
-            nk_group_begin(ctx, "tools_json",  NK_WINDOW_BORDER);
+            
+            //nk_layout_row_dynamic(ctx, h - 125.0f, 1);
+            // nk_group_begin(ctx, "tools_json",  NK_WINDOW_BORDER);
 
             if(tools_obj) 
             {
@@ -327,7 +372,7 @@ void draw_tools(struct nk_context* ctx, float x, float y, float w, float h)
                         struct json_value * tool_name = json_object_get(tool, "name");
                         struct json_value * tool_desc = json_object_get(tool, "description");
                         if(nk_widget_is_hovered(ctx)== nk_true) 
-                            nk_tooltip(ctx, json_string_get(tool_desc));
+                            add_tooltip(ctx, json_string_get(tool_desc));
 
                         // Clicking this updated the Tool panel with the correct data
                         if (nk_button_label(ctx, json_string_get(tool_name)))
@@ -336,10 +381,10 @@ void draw_tools(struct nk_context* ctx, float x, float y, float w, float h)
                         }
                     }
                 }
-                // nk_layout_row_dynamic(ctx, h - 145.0f, 1);
-                // nk_text_wrap(ctx, tools_json, (int)strlen(tools_json));
+                nk_layout_row_dynamic(ctx, h - 145.0f, 1);
+                nk_text_wrap(ctx, tools_json, (int)strlen(tools_json));
             }
-            nk_group_end(ctx);
+            // nk_group_end(ctx);
         }
     }
     nk_group_end(ctx);
@@ -347,6 +392,69 @@ void draw_tools(struct nk_context* ctx, float x, float y, float w, float h)
     (void)x;
     (void)y;
     (void)w;
+}
+
+void draw_tool_cmd(struct nk_context* ctx)
+{
+    // Check if the tool has an inputSchema
+    struct json_value *ischema = json_object_get(tool_selected, "inputSchema");
+    if(ischema) {
+        struct json_value *ischema_type = json_object_get(ischema, "type");
+        struct json_value *ischema_properties = json_object_get(ischema, "properties");
+
+        if(ischema_type && ischema_properties)
+        {
+            int index = 0;
+            char *key = NULL;
+            struct json_value *val = NULL;
+            int ia = 1;
+            static int pintegers[10];
+            while( json_object_iter(ischema_properties, &index, &key, &val) == 1)
+            {
+                if(key && val) {
+                    struct json_value *ptype = json_object_get(val, "type");
+
+                    // if(ptype) {
+                    //     const char *ptype_str = json_string_get(ptype);
+                    //     nk_layout_row_dynamic(ctx, 24, 1);
+                    //     nk_label(ctx, ptype_str, NK_TEXT_LEFT);
+                    // }
+
+                    if (strcmp(json_string_get(ptype), "string") == 0) {
+
+                        nk_layout_row_dynamic(ctx, 24, 1);
+                        nk_label(ctx, key, NK_TEXT_LEFT);
+
+                        struct json_value *desc = json_object_get(val, "description");
+                        if(desc) {
+                            const char *desc_str = json_string_get(desc);
+                            snprintf(arguments[ia], strlen(desc_str), "%s", desc_str );
+                        }
+
+                        nk_layout_row_dynamic(ctx, 26, 1);
+                        nk_edit_string_zero_terminated(ctx, NK_EDIT_BOX, arguments[ia], sizeof(arguments[ia]), nk_filter_default);
+                        ia++;
+                    }
+                    else if (strcmp(json_string_get(ptype), "integer") == 0) {
+                        nk_layout_row_dynamic(ctx, 26, 1);
+                        pintegers[index] = nk_propertyi(ctx, key, 0, pintegers[index], 1024, 1, 0.1f);
+                    }
+                }
+            }
+        }
+    }
+    // nk_layout_row_dynamic(ctx, 24, 1);
+    // nk_label(ctx, "Select a tool", NK_TEXT_LEFT);
+    // nk_layout_row_dynamic(ctx, 24, 1);
+    // nk_label(ctx, "Tool description and input schema will appear here.", NK_TEXT_LEFT);
+    // nk_layout_row_dynamic(ctx, 120, 1);
+    // nk_edit_string_zero_terminated(ctx, NK_EDIT_BOX, arguments, sizeof(arguments), nk_filter_default);
+    nk_layout_row_dynamic(ctx, 30, 1);
+    nk_button_label(ctx, "Run Tool");
+    nk_layout_row_dynamic(ctx, 24, 1);
+    nk_label(ctx, "Tool Result", NK_TEXT_LEFT);
+    nk_layout_row_dynamic(ctx, 120, 1);
+    nk_label(ctx, "No result yet", NK_TEXT_LEFT);
 }
 
 void draw_panel(struct nk_context* ctx, float width, float height)
@@ -370,21 +478,12 @@ void draw_panel(struct nk_context* ctx, float width, float height)
             }
             nk_group_end(ctx);
 
-            if (nk_group_begin(ctx, "tool_detail", NK_WINDOW_BORDER)) {
-                nk_layout_row_dynamic(ctx, 24, 1);
-                nk_label(ctx, "Select a tool", NK_TEXT_LEFT);
-                nk_layout_row_dynamic(ctx, 24, 1);
-                nk_label(ctx, "Tool description and input schema will appear here.", NK_TEXT_LEFT);
-                nk_layout_row_dynamic(ctx, 120, 1);
-                nk_edit_string_zero_terminated(ctx, NK_EDIT_BOX, arguments, sizeof(arguments), nk_filter_default);
-                nk_layout_row_dynamic(ctx, 30, 1);
-                nk_button_label(ctx, "Run Tool");
-                nk_layout_row_dynamic(ctx, 24, 1);
-                nk_label(ctx, "Tool Result", NK_TEXT_LEFT);
-                nk_layout_row_dynamic(ctx, 120, 1);
-                nk_label(ctx, "No result yet", NK_TEXT_LEFT);
+            if(tool_selected) {
+                if (nk_group_begin(ctx, "tool_detail", NK_WINDOW_BORDER)) {
+                    draw_tool_cmd(ctx);
+                }
+                nk_group_end(ctx);
             }
-            nk_group_end(ctx);
         } else {
             nk_layout_row_dynamic(ctx, 28, 1);
             nk_label(ctx, "Connect to an MCP server to inspect this panel.", NK_TEXT_LEFT);
@@ -450,6 +549,8 @@ void ui_draw(int width, int height)
 
 void ui_init(void)
 {
+    sapp_show_mouse(false);
+    stm_setup();
     event_history = json_array_new();
     error_history = json_array_new();
 
