@@ -26,7 +26,7 @@ enum Panel
     PANEL_RESOURCES,
     PANEL_PROMPTS,
     PANEL_TOOLS,
-    PANEL_PING,
+    PANEL_NETWORK,
     PANEL_SAMPLING,
     PANEL_ROOTS,
     PANEL_COUNT
@@ -37,7 +37,7 @@ const char* panel_names[PANEL_COUNT] =
     "Resources", 
     "Prompts", 
     "Tools", 
-    "Ping", 
+    "Network", 
     "Sampling", 
     "Roots"
 };
@@ -66,8 +66,11 @@ int theme                           = 0;
 
 mcp_client* mcp                     = NULL;
 
-char tools_json[8192]               = "";
-char tool_cmd_result[8192]          = "";
+// TODO: These buffers need to be variable (wont know how big they can get)
+#define MAX_TOOL_BUFFER 102400
+
+char tools_json[MAX_TOOL_BUFFER]     = "";
+char tool_cmd_result[MAX_TOOL_BUFFER]= "";
 struct json_value *tools_obj        = NULL;
 struct json_value *tools_cmd        = NULL;
 struct json_value *tool_selected    = NULL;
@@ -94,6 +97,7 @@ void request_tools(void)
         return;
 
     tools_json[0] = '\0';
+    tool_selected = NULL;
 
     if (mcp_lib_request(mcp, "tools/list", "{}",  &tools_request_id) != 0)
     {
@@ -108,7 +112,7 @@ void request_tool_cmd(const char *params)
 
     tools_json[0] = '\0';
     tool_cmd_result[0] = '\0';
-    printf("Params: %s\n", params);
+    // printf("Params: %s\n", params);
 
     if (mcp_lib_request(mcp, "tools/call", params,  &tools_request_id) != 0)
     {
@@ -187,9 +191,11 @@ void process_mcp_events(void)
                     }
                     else if (strcmp(event.method, "tools/call") == 0)
                     {
-                        snprintf(tools_json, sizeof(tools_json), "%s", event.data);
+                        size_t tsize = sizeof(tools_json);
+                        if(tsize > MAX_TOOL_BUFFER) tsize = MAX_TOOL_BUFFER-1;
+                        snprintf(tools_json, tsize, "%s", event.data);
                         tools_cmd = json_decode(tools_json);
-                        snprintf(tool_cmd_result, sizeof(tools_json), "%s", tools_json);
+                        snprintf(tool_cmd_result, tsize, "%s", tools_json);
                     }
                 }
                 break;
