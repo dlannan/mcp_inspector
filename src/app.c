@@ -76,15 +76,16 @@ void app_event(const sapp_event* event)
 
 sapp_desc sokol_main(int argc, char* argv[]) {
     return (sapp_desc) {
-        .init_cb = app_init,
-        .frame_cb = app_frame,
-        .cleanup_cb = app_cleanup,
-        .event_cb = app_event,
-        .width = 1440,
-        .height = 900,
-        .window_title = "MCP Inspector",
-        .icon.sokol_default = true,
-        .enable_clipboard = true,
-        .logger.func = slog_func
+        .init_cb        = app_init,
+        .frame_cb       = app_frame,
+        .cleanup_cb     = app_cleanup,
+        .event_cb       = app_event,
+        .width          = 1440,
+        .height         = 900,
+        .window_title   = "MCP Inspector",
+        .icon.sokol_default     = true,
+        .enable_clipboard       = true,
+        .win32.console_attach   = true,
+        .logger.func            = slog_func
     };
 }
