@@ -13,7 +13,13 @@
 #include "sokol_nuklear.h"
 
 #include "ui.h"
+#include "json.h"
 
+#include <stdio.h>
+#include <string.h>
+#include "mcp_library.h"
+
+// TODO: Cleanup below
 enum Panel
 {
     PANEL_RESOURCES,
@@ -34,8 +40,92 @@ bool connected = false;
 int transport = 0;
 char endpoint[256] = "http://localhost:3001/sse";
 char command[256] = "";
-char arguments[512] = "";
+char arguments[512] = "[]";
 int theme = 0;
+
+mcp_client* mcp                     = NULL;
+
+char tools_json[8192]               = "";
+struct json_value *tools_obj        = NULL;
+struct json_value *tool_selected    = NULL;
+
+// A json array of all the events - will clear intermittently and write to disk
+struct json_value *event_history    = NULL;
+const int MAX_EVENT_HISTORY         = 2000;
+
+// Error connection string data
+char connection_error[512]          = "";
+struct json_value *error_history    = NULL;
+
+uint64_t tools_request_id           = 0;
+
+void request_tools(void)
+{
+    if (!mcp || !connected)
+        return;
+
+    tools_json[0] = '\0';
+
+    if (mcp_lib_request(mcp, "tools/list", "{}",  &tools_request_id) != 0)
+    {
+        snprintf(connection_error, sizeof(connection_error), "Unable to request tools");
+    }
+}
+
+void process_mcp_events(void)
+{
+    if (!mcp)
+        return;
+
+    mcp_event event = {0};
+
+    while (mcp_lib_poll_event(mcp, &event) == 1)
+    {
+        switch (event.type)
+        {
+            case MCP_EVENT_CONNECTED:
+                connected = true;
+                connection_error[0] = '\0';
+                request_tools();
+                break;
+
+            case MCP_EVENT_DISCONNECTED:
+                connected = false;
+                tools_json[0] = '\0';
+                break;
+
+            case MCP_EVENT_RESPONSE:
+                // Collate all events in our history buffer (as json objects)
+                struct json_value * event_json = NULL;
+                if(event.data) {
+                    event_json = json_decode(event.data);
+                    json_array_push(event_history, event_json);
+                }
+
+                if (event.method && strcmp(event.method, "tools/list") == 0 && event.data)
+                {
+                    snprintf(tools_json, sizeof(tools_json), "%s", event.data);
+                    tools_obj = json_decode(tools_json);
+                }
+                break;
+
+            case MCP_EVENT_ERROR:
+                if (event.message)
+                {
+                    snprintf(connection_error, sizeof(connection_error),"%s", event.message);
+                    if(event_json) json_array_push(error_history, event_json);
+                }
+                break;
+
+            default:
+                break;
+        }
+
+        mcp_lib_event_free(&event);
+    }
+
+    connected = mcp_lib_get_state(mcp) == MCP_STATE_CONNECTED;
+}
 
 struct nk_color rgb(int r, int g, int b)
 {
@@ -86,8 +176,6 @@ void draw_sidebar(struct nk_context* ctx, float height)
     if (nk_begin(ctx, "sidebar", nk_rect(0, 0, 210, height),
         NK_WINDOW_NO_SCROLLBAR | NK_WINDOW_BACKGROUND))
     {
-        nk_layout_row_dynamic(ctx, 34, 1);
-        nk_label(ctx, "MCP Inspector", NK_TEXT_LEFT);
         nk_layout_row_dynamic(ctx, 1, 1);
         nk_spacing(ctx, 1);
 
@@ -116,15 +204,55 @@ void draw_sidebar(struct nk_context* ctx, float height)
                 sizeof(arguments), nk_filter_default);
         }
 
+        // nk_layout_row_dynamic(ctx, 30, 1);
+        // if (nk_button_label(ctx, connected ? "Disconnect" : "Connect")) {
+        //     // Connection handling is intentionally not wired in the UI shell.
+        //     connected = false;
+        // }
+
         nk_layout_row_dynamic(ctx, 30, 1);
-        if (nk_button_label(ctx, connected ? "Disconnect" : "Connect")) {
-            // Connection handling is intentionally not wired in the UI shell.
-            connected = false;
-        }
+
+        mcp_client_state state = mcp
+            ? mcp_lib_get_state(mcp)
+            : MCP_STATE_DISCONNECTED;
+
+        if (nk_button_label(ctx,
+            state == MCP_STATE_CONNECTED ||
+            state == MCP_STATE_CONNECTING ||
+            state == MCP_STATE_DISCONNECTING
+                ? "Disconnect"
+                : "Connect"))
+        {
+            if (state == MCP_STATE_CONNECTED ||
+                state == MCP_STATE_CONNECTING)
+            {
+                mcp_lib_disconnect(mcp);
+            }
+            else if (state == MCP_STATE_DISCONNECTED ||
+                    state == MCP_STATE_ERROR)
+            {
+                connection_error[0] = '\0';
+
+                if (transport == 0)
+                {
+                    mcp_lib_connect_sse(mcp, endpoint);
+                }
+                else
+                {
+                    mcp_lib_connect_stdio(mcp, command, arguments);
+                }
+            }
+        }        
 
         nk_layout_row_dynamic(ctx, 22, 1);
         nk_label_colored(ctx, connected ? "● Connected" : "● Disconnected", NK_TEXT_CENTERED,
             connected ? rgb(65, 190, 120) : rgb(115, 125, 145));
+
+        if (connection_error[0])
+        {
+            nk_layout_row_dynamic(ctx, 45, 1);
+            nk_label_colored(ctx, connection_error, NK_TEXT_LEFT, rgb(230, 100, 100));
+        }
 
         nk_layout_space_begin(ctx, NK_STATIC, height - 310.0f, 1);
         nk_layout_space_push(ctx, nk_rect(7, height - 36, 190, 28));
@@ -148,21 +276,82 @@ void draw_navigation(struct nk_context* ctx)
 
 void draw_tools(struct nk_context* ctx, float x, float y, float w, float h)
 {
-    nk_layout_row_dynamic(ctx, 24, 1);
-    nk_label(ctx, "Tools", NK_TEXT_LEFT);
     nk_layout_row_dynamic(ctx, 30, 1);
-    nk_button_label(ctx, "List Tools");
-    nk_layout_row_dynamic(ctx, 30, 1);
-    nk_button_label(ctx, "Clear");
 
-    nk_layout_row_dynamic(ctx, 28, 1);
-    nk_label(ctx, "No tools loaded", NK_TEXT_LEFT);
-    (void)x; (void)y; (void)w; (void)h;
+    if (nk_button_label(ctx, "List Tools"))
+    {
+        request_tools();
+    }
+
+    nk_layout_row_dynamic(ctx, 30, 1);
+
+    if (nk_button_label(ctx, "Clear"))
+    {
+        tools_json[0] = '\0';
+        json_free(tools_obj);
+        tools_obj = NULL;
+        tool_selected = NULL;
+    }
+
+    nk_layout_row_dynamic(ctx, h - 145.0f - 60.0f, 1);
+    if (nk_group_begin(ctx, "tools_output", NK_WINDOW_BORDER)) {
+
+        if (!connected)
+        {
+            nk_label(ctx, "Not connected", NK_TEXT_LEFT);
+        }
+        else if (!tools_json[0])
+        {
+            nk_label(ctx, "No tools loaded", NK_TEXT_LEFT);
+        }
+        else
+        {
+            nk_layout_row_dynamic(ctx, 30, 1);
+            nk_label(ctx, "Tools response:", NK_TEXT_LEFT);
+            nk_layout_row_dynamic(ctx, h - 125.0f, 1);
+
+            nk_group_begin(ctx, "tools_json",  NK_WINDOW_BORDER);
+
+            if(tools_obj) 
+            {
+                // Get tools array 
+                struct json_value *tools_arr = json_object_get(tools_obj, "tools");
+
+                // Make an array of tools buttons
+                int tool_count = json_array_count(tools_arr);
+                for(int i=0; i<tool_count; ++i)
+                {
+                    struct json_value *tool = json_array_get(tools_arr, i);
+                    if(tool) {
+                        nk_layout_row_dynamic(ctx, 30, 1);
+                        struct json_value * tool_name = json_object_get(tool, "name");
+                        struct json_value * tool_desc = json_object_get(tool, "description");
+                        if(nk_widget_is_hovered(ctx)== nk_true) 
+                            nk_tooltip(ctx, json_string_get(tool_desc));
+
+                        // Clicking this updated the Tool panel with the correct data
+                        if (nk_button_label(ctx, json_string_get(tool_name)))
+                        {
+                            tool_selected = tool;
+                        }
+                    }
+                }
+                // nk_layout_row_dynamic(ctx, h - 145.0f, 1);
+                // nk_text_wrap(ctx, tools_json, (int)strlen(tools_json));
+            }
+            nk_group_end(ctx);
+        }
+    }
+    nk_group_end(ctx);
+
+    (void)x;
+    (void)y;
+    (void)w;
 }
 
 void draw_panel(struct nk_context* ctx, float width, float height)
 {
-    nk_layout_row_dynamic(ctx, 34, 1);
+    // nk_layout_row_dynamic(ctx, 34, 1);
     draw_navigation(ctx);
 
     nk_layout_row_dynamic(ctx, height - 50.0f, 1);
@@ -185,11 +374,9 @@ void draw_panel(struct nk_context* ctx, float width, float height)
                 nk_layout_row_dynamic(ctx, 24, 1);
                 nk_label(ctx, "Select a tool", NK_TEXT_LEFT);
                 nk_layout_row_dynamic(ctx, 24, 1);
-                nk_label(ctx, "Tool description and input schema will appear here.",
-                    NK_TEXT_LEFT);
+                nk_label(ctx, "Tool description and input schema will appear here.", NK_TEXT_LEFT);
                 nk_layout_row_dynamic(ctx, 120, 1);
-                nk_edit_string_zero_terminated(ctx, NK_EDIT_BOX, arguments,
-                    sizeof(arguments), nk_filter_default);
+                nk_edit_string_zero_terminated(ctx, NK_EDIT_BOX, arguments, sizeof(arguments), nk_filter_default);
                 nk_layout_row_dynamic(ctx, 30, 1);
                 nk_button_label(ctx, "Run Tool");
                 nk_layout_row_dynamic(ctx, 24, 1);
@@ -200,8 +387,7 @@ void draw_panel(struct nk_context* ctx, float width, float height)
             nk_group_end(ctx);
         } else {
             nk_layout_row_dynamic(ctx, 28, 1);
-            nk_label(ctx, "Connect to an MCP server to inspect this panel.",
-                NK_TEXT_LEFT);
+            nk_label(ctx, "Connect to an MCP server to inspect this panel.", NK_TEXT_LEFT);
         }
     }
     nk_group_end(ctx);
@@ -232,13 +418,10 @@ void draw_bottom(struct nk_context* ctx, float width, float height)
     (void)width;
 }
 
-void ui_init(void)
-{
-    set_style();
-}
-
 void ui_draw(int width, int height)
 {
+    process_mcp_events();
+
     struct nk_context* ctx = snk_new_frame();
     if (!ctx) return;
 
@@ -252,12 +435,12 @@ void ui_draw(int width, int height)
         nk_rect(workspace_x, 0, (float)(width) - workspace_x, workspace_h),
         NK_WINDOW_NO_SCROLLBAR | NK_WINDOW_BACKGROUND))
     {
-        draw_panel(ctx, (float)(width) - workspace_x, workspace_h);
+        draw_panel(ctx, (float)(width) - workspace_x, workspace_h + 30.0f);
     }
     nk_end(ctx);
 
     if (nk_begin(ctx, "bottom_panels",
-        nk_rect(workspace_x, workspace_h, (float)(width) - workspace_x, bottom_h),
+        nk_rect(workspace_x, workspace_h, (float)(width) - workspace_x, bottom_h + 30.0f),
         NK_WINDOW_NO_SCROLLBAR | NK_WINDOW_BACKGROUND))
     {
         draw_bottom(ctx, (float)(width) - workspace_x, bottom_h);
@@ -265,6 +448,23 @@ void ui_draw(int width, int height)
     nk_end(ctx);
 }
 
+void ui_init(void)
+{
+    event_history = json_array_new();
+    error_history = json_array_new();
+
+    set_style();
+    mcp = mcp_lib_create();
+}
+
 void ui_shutdown(void)
 {
+    json_free(error_history);
+    json_free(event_history);
+    
+    if (mcp)
+    {
+        mcp_lib_destroy(mcp);
+        mcp = NULL;
+    }
 }

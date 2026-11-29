@@ -20,7 +20,7 @@ xcopy %BUILDDIR%mcp_inspector.exe %DEPLOYDIR%mcp_inspector.exe /Y
 
 echo.
 echo Built:
-echo   %DEPLOYDIR%\%TARGET%
+echo   %DEPLOYDIR%%TARGET%
 echo.
 
 endlocal
